@@ -182,21 +182,15 @@ pub(crate) unsafe fn yaml_parser_fetch_more_tokens(parser: *mut yaml_parser_t) -
         if (*parser).tokens.head == (*parser).tokens.tail {
             need_more_tokens = true;
         } else {
-            let mut simple_key: *mut yaml_simple_key_t;
             if yaml_parser_stale_simple_keys(parser).fail {
                 return FAIL;
             }
-            simple_key = (*parser)
-                .simple_keys
-                .start
-                .add((*parser).not_simple_keys as usize);
-            while simple_key != (*parser).simple_keys.top {
-                if (*simple_key).possible && (*simple_key).token_number == (*parser).tokens_parsed {
-                    need_more_tokens = true;
-                    break;
-                } else {
-                    simple_key = simple_key.wrapping_offset(1);
-                }
+            let simple_key = (*parser).simple_keys.start.add((*parser).not_simple_keys);
+            if simple_key != (*parser).simple_keys.top
+                && (*simple_key).possible
+                && (*simple_key).token_number == (*parser).tokens_parsed
+            {
+                need_more_tokens = true;
             }
         }
         if !need_more_tokens {
@@ -336,15 +330,15 @@ unsafe fn yaml_parser_fetch_next_token(parser: *mut yaml_parser_t) -> Success {
 }
 
 unsafe fn yaml_parser_stale_simple_keys(parser: *mut yaml_parser_t) -> Success {
-    let mut simple_key: *mut yaml_simple_key_t;
-    simple_key = (*parser)
-        .simple_keys
-        .start
-        .add((*parser).not_simple_keys as usize);
+    let mut simple_key = (*parser).simple_keys.start.add((*parser).not_simple_keys);
     while simple_key != (*parser).simple_keys.top {
-        if (*simple_key).possible
-            && ((*simple_key).mark.line < (*parser).mark.line
-                || (*simple_key).mark.index.force_add(1024_u64) < (*parser).mark.index)
+        if !(*simple_key).possible {
+            (*parser).not_simple_keys += 1;
+            simple_key = simple_key.wrapping_offset(1);
+            continue;
+        }
+        if (*simple_key).mark.line < (*parser).mark.line
+            || (*simple_key).mark.index.force_add(1024_u64) < (*parser).mark.index
         {
             if (*simple_key).required {
                 yaml_parser_set_scanner_error(
@@ -356,16 +350,11 @@ unsafe fn yaml_parser_stale_simple_keys(parser: *mut yaml_parser_t) -> Success {
                 return FAIL;
             }
             (*simple_key).possible = false;
-            if (*parser)
-                .simple_keys
-                .start
-                .add((*parser).not_simple_keys as usize)
-                == simple_key
-            {
-                (*parser).not_simple_keys += 1;
-            }
+            (*parser).not_simple_keys += 1;
+            simple_key = simple_key.wrapping_offset(1);
+        } else {
+            break;
         }
-        simple_key = simple_key.wrapping_offset(1);
     }
     OK
 }
@@ -386,12 +375,7 @@ unsafe fn yaml_parser_save_simple_key(parser: *mut yaml_parser_t) -> Success {
             return FAIL;
         }
         *(*parser).simple_keys.top.wrapping_offset(-1_isize) = simple_key;
-        if (*parser)
-            .simple_keys
-            .start
-            .add((*parser).not_simple_keys as usize)
-            == (*parser).simple_keys.top
-        {
+        if (*parser).simple_keys.start.add((*parser).not_simple_keys) == (*parser).simple_keys.top {
             (*parser).not_simple_keys -= 1;
         }
     }
@@ -412,6 +396,9 @@ unsafe fn yaml_parser_remove_simple_key(parser: *mut yaml_parser_t) -> Success {
         }
     }
     (*simple_key).possible = false;
+    if (*parser).simple_keys.start.add((*parser).not_simple_keys) == simple_key {
+        (*parser).not_simple_keys += 1;
+    }
     OK
 }
 
@@ -426,7 +413,12 @@ unsafe fn yaml_parser_increase_flow_level(parser: *mut yaml_parser_t) -> Success
             column: 0_u64,
         },
     };
+    let all_not_simple =
+        (*parser).simple_keys.start.add((*parser).not_simple_keys) == (*parser).simple_keys.top;
     PUSH!((*parser).simple_keys, empty_simple_key);
+    if all_not_simple {
+        (*parser).not_simple_keys += 1;
+    }
     if (*parser).flow_level == libc::c_int::MAX {
         (*parser).error = YAML_MEMORY_ERROR;
         return FAIL;
@@ -440,12 +432,7 @@ unsafe fn yaml_parser_decrease_flow_level(parser: *mut yaml_parser_t) {
     if (*parser).flow_level != 0 {
         let fresh8 = addr_of_mut!((*parser).flow_level);
         *fresh8 -= 1;
-        if (*parser)
-            .simple_keys
-            .start
-            .add((*parser).not_simple_keys as usize)
-            == (*parser).simple_keys.top
-        {
+        if (*parser).simple_keys.start.add((*parser).not_simple_keys) == (*parser).simple_keys.top {
             (*parser).not_simple_keys -= 1;
         }
         let _ = POP!((*parser).simple_keys);
@@ -806,6 +793,9 @@ unsafe fn yaml_parser_fetch_value(parser: *mut yaml_parser_t) -> Success {
             return FAIL;
         }
         (*simple_key).possible = false;
+        if (*parser).simple_keys.start.add((*parser).not_simple_keys) == simple_key {
+            (*parser).not_simple_keys += 1;
+        }
         (*parser).simple_key_allowed = false;
     } else {
         if (*parser).flow_level == 0 {
